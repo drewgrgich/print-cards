@@ -40,23 +40,55 @@ def build_args(file, page_set=None, input_slot=None, media_type=None,
     return args
 
 
-def preflight(file):
-    """Return (ok, message) via pdfinfo. Letter = 792 x 612 pts."""
+def selected_pages(count, page_set=None, pages=None):
+    """Page numbers that will print. An unreadable range means every page."""
+    every = set(range(1, count + 1))
+    if page_set:
+        return {n for n in every if n % 2 == (page_set == "odd")}
+    if not pages:
+        return every
+    chosen = set()
+    for part in "".join(pages.split()).split(","):
+        m = re.fullmatch(r"(\d*)(-?)(\d*)", part)
+        if not m or not (m.group(1) or m.group(3)):
+            return every
+        first = int(m.group(1) or 1)
+        last = int(m.group(3) or count) if m.group(2) else first
+        chosen |= every & set(range(first, last + 1))
+    return chosen
+
+
+def preflight(file, page_set=None, pages=None):
+    """Check every page that will print is Letter (792 x 612 pts), via pdfinfo.
+
+    Return (ok, message)."""
     try:
-        out = subprocess.run(["pdfinfo", file], capture_output=True,
-                             text=True, timeout=10).stdout
+        out = subprocess.run(["pdfinfo", "-f", "1", "-l", "-1", file],
+                             capture_output=True, text=True, timeout=10).stdout
     except FileNotFoundError:
         return True, "pdfinfo unavailable — preflight skipped"
-    size = re.search(r"Page size:\s+([\d.]+) x ([\d.]+) pts", out)
-    pages = re.search(r"^Pages:\s+(\d+)", out, re.M)
-    if not size:
+    except subprocess.TimeoutExpired:
+        return True, "pdfinfo timed out — preflight skipped"
+    sizes = {int(n): (float(w), float(h)) for n, w, h in re.findall(
+        r"^Page\s+(\d+) size:\s+([\d.]+) x ([\d.]+) pts", out, re.M)}
+    if not sizes:
         return True, "could not parse page size — printing anyway"
-    w, h = float(size.group(1)), float(size.group(2))
-    n = pages.group(1) if pages else "?"
-    if sorted((w, h)) != [612.0, 792.0]:
-        return False, f"⚠ Page size {w:g}×{h:g} pt is NOT Letter (792×612). " \
+    chosen = selected_pages(len(sizes), page_set, pages)
+    if not chosen:
+        return False, f"⚠ No pages to print: this file has {len(sizes)} page(s)."
+    bad = [n for n in sorted(chosen) if sorted(sizes[n]) != [612.0, 792.0]]
+    if bad:
+        w, h = sizes[bad[0]]
+        more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
+        return False, f"⚠ Page {bad[0]}{more} is {w:g}×{h:g} pt, NOT Letter (792×612). " \
                       "This tool prints Letter at 100% — check the file first."
-    return True, f"✓ Letter {w:g}×{h:g} pt · {n} page(s) · 100% (print-scaling=none)"
+    return True, f"✓ Letter · {len(sizes)} page(s) · 100% (print-scaling=none)"
+
+
+def repeat_key(file, page_set=None, pages=None, **_):
+    """Identify a print by file version and pages, to spot accidental repeats."""
+    return (os.path.realpath(file), os.stat(file).st_mtime_ns, page_set,
+            "".join(pages.split()) if pages else None)
 
 
 def send_job(file, **kw):
@@ -97,6 +129,11 @@ def job_status(job_id, conn=None):
         return True, f"? Job {job_id}: unknown state {state}"
     attrs = " ".join(f"{k}={j[k]}" for k in REPORTED if j.get(k) is not None)
     return True, f"✓ Job {job_id} done: {attrs} — measure the 50 mm bar."
+
+
+def cancel_job(job_id):
+    import cups
+    cups.Connection().cancelJob(job_id)
 
 
 def run_dry_run(argv):
@@ -147,7 +184,6 @@ def run_gui(initial=None):
     status = Gtk.Label(label="", xalign=0)
     status.set_line_wrap(True)
     box.pack_start(status, False, False, 0)
-    chooser.connect("file-set", lambda *_: status.set_text(preflight(chooser.get_filename())[1]))
 
     # Granular, independent axes — no presets. A plain-paper proof is
     # simply All pages + One-sided + Stationery; fronts are Odd pages.
@@ -194,14 +230,55 @@ def run_gui(initial=None):
     row.pack_start(copies, False, False, 0)
     box.pack_start(row, False, False, 0)
 
-    # One line per job, refreshed by a timer so the window never blocks.
-    jobs = {}
+    last = {"job": None, "key": None}  # most recent job sent
+    confirm = {"key": None}            # repeat the user has been warned about
+
+    def reset_confirm(*_):
+        if confirm["key"]:
+            status.set_text("")
+        confirm["key"] = None
+        btn.set_label("Print at 100%")
+
+    # One row per job, refreshed by a timer so the window never blocks.
+    finished_rows = []
 
     def track(job_id):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        text = Gtk.Label(label="", xalign=0)
+        text.set_line_wrap(True)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.set_valign(Gtk.Align.START)
+        row.pack_start(text, True, True, 0)
+        row.pack_start(cancel, False, False, 0)
+        jobs_box.pack_start(row, False, False, 0)
+        row.show_all()
+        done = {"yes": False}
+
         def poll():
-            finished, jobs[job_id] = job_status(job_id)
-            jobs_label.set_text("\n".join(list(jobs.values())[-5:]))
-            return not finished  # False stops this job's timer
+            if done["yes"]:
+                return False
+            done["yes"], msg = job_status(job_id)
+            text.set_text(msg)
+            if done["yes"]:
+                cancel.hide()
+                if msg.startswith("✗") and last["job"] == job_id:
+                    last["key"] = None  # it never printed, so a resend is fine
+                    reset_confirm()
+                finished_rows.append(row)
+                if len(finished_rows) > 4:
+                    finished_rows.pop(0).destroy()
+            return not done["yes"]  # False stops this job's timer
+
+        def on_cancel(_):
+            cancel.set_sensitive(False)
+            try:
+                cancel_job(job_id)
+            except Exception as e:
+                status.set_text(f"✗ Could not cancel job {job_id}: {e}")
+                cancel.set_sensitive(True)
+            poll()
+
+        cancel.connect("clicked", on_cancel)
         if poll():
             GLib.timeout_add_seconds(2, poll)
 
@@ -209,9 +286,6 @@ def run_gui(initial=None):
         file = chooser.get_filename()
         if not file:
             status.set_text("⚠ Choose a PDF first."); return
-        ok, msg = preflight(file)
-        if not ok:
-            status.set_text(msg); return
         p = pages_sel.get_active_text()
         if p.startswith("Custom") and not range_entry.get_text().strip():
             status.set_text("⚠ Enter a page range, e.g. 1-4, 7, 9-12."); return
@@ -219,6 +293,19 @@ def run_gui(initial=None):
         if p.startswith("Odd"): kw["page_set"] = "odd"
         elif p.startswith("Even"): kw["page_set"] = "even"
         elif p.startswith("Custom"): kw["pages"] = range_entry.get_text().strip()
+        try:
+            ok, msg = preflight(file, kw.get("page_set"), kw.get("pages"))
+            key = repeat_key(file, **kw)
+        except OSError as e:
+            status.set_text(f"✗ {e}"); return
+        if not ok:
+            status.set_text(msg); return
+        if key == last["key"] and key != confirm["key"]:
+            confirm["key"] = key
+            btn.set_label("Print again anyway")
+            status.set_text(f"⚠ You just sent this file with the same pages ({p}, "
+                            f"job {last['job']}). Print it again?")
+            return
         s = sides_sel.get_active_text()
         if s.startswith("Duplex"):
             kw["sides"] = ("two-sided-long-edge" if "long" in s
@@ -235,18 +322,34 @@ def run_gui(initial=None):
             job_id, _ = send_job(file, **kw)
         except Exception as e:
             status.set_text(f"✗ {e}"); return
-        if job_id is None:
-            status.set_text("Sent, but lp returned no job number to track."); return
-        status.set_text(f"Sent job {job_id} ({p}). Ready for the next one.")
-        track(job_id)
+        last.update(job=job_id, key=key)
+        reset_confirm()
+        # Ignore a stray double-click, which could send the backs too early.
+        btn.set_sensitive(False)
+        GLib.timeout_add(1500, lambda: btn.set_sensitive(True))
+        sent = f"Sent job {job_id} ({p})."
+        if kw.get("page_set") == "odd" and "sides" not in kw \
+                and preflight(file, "even")[0]:
+            pages_sel.set_active(2)
+            sent += (" Now set to even pages (backs). Wait for the fronts, put the "
+                     "printed sheets back in the tray, then print.")
+        else:
+            sent += " Ready for the next one."
+        status.set_text(sent)
+        if job_id is not None:
+            track(job_id)
 
     btn = Gtk.Button(label="Print at 100%")
     btn.connect("clicked", on_print)
     box.pack_start(btn, False, False, 0)
 
-    jobs_label = Gtk.Label(label="", xalign=0)
-    jobs_label.set_line_wrap(True)
-    box.pack_start(jobs_label, False, False, 0)
+    chooser.connect("file-set", reset_confirm)
+    chooser.connect("file-set", lambda *_: status.set_text(preflight(chooser.get_filename())[1]))
+    pages_sel.connect("changed", reset_confirm)
+    range_entry.connect("changed", reset_confirm)
+
+    jobs_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    box.pack_start(jobs_box, False, False, 0)
 
     if initial:
         status.set_text(preflight(initial)[1])

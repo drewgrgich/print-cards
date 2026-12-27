@@ -1,6 +1,9 @@
 import importlib.machinery
 import importlib.util
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 loader = importlib.machinery.SourceFileLoader("print_cards", "print-cards")
 spec = importlib.util.spec_from_loader("print_cards", loader)
@@ -75,6 +78,59 @@ class TestJobStatus(unittest.TestCase):
         finished, text = pc.job_status(7, Broken())
         self.assertTrue(finished)
         self.assertIn("unavailable", text)
+
+
+class TestPageSelection(unittest.TestCase):
+    def test_selection(self):
+        self.assertEqual(pc.selected_pages(4), {1, 2, 3, 4})
+        self.assertEqual(pc.selected_pages(5, page_set="odd"), {1, 3, 5})
+        self.assertEqual(pc.selected_pages(5, page_set="even"), {2, 4})
+        self.assertEqual(pc.selected_pages(9, pages="1-3, 7, 9-"), {1, 2, 3, 7, 9})
+
+    def test_unreadable_range_means_every_page(self):
+        self.assertEqual(pc.selected_pages(3, pages="x"), {1, 2, 3})
+
+
+class TestPreflight(unittest.TestCase):
+    MIXED = ("Pages:           3\n"
+             "Page    1 size:  612 x 792 pts (letter)\nPage    1 rot:   0\n"
+             "Page    2 size:  792 x 612 pts (letter)\nPage    2 rot:   0\n"
+             "Page    3 size:  595.28 x 841.89 pts (A4)\nPage    3 rot:   0\n")
+
+    def check(self, **kw):
+        with mock.patch.object(pc.subprocess, "run",
+                               return_value=mock.Mock(stdout=self.MIXED)):
+            return pc.preflight("sheet.pdf", **kw)
+
+    def test_later_page_of_wrong_size_is_caught(self):
+        ok, msg = self.check()
+        self.assertFalse(ok)
+        self.assertIn("page 3", msg.lower())
+        self.assertIn("595.28", msg)
+
+    def test_only_pages_being_printed_count(self):
+        self.assertTrue(self.check(page_set="even")[0])
+        self.assertTrue(self.check(pages="1-2")[0])
+        self.assertFalse(self.check(page_set="odd")[0])
+
+    def test_empty_selection_is_refused(self):
+        ok, msg = self.check(pages="8-9")
+        self.assertFalse(ok)
+        self.assertIn("No pages", msg)
+
+
+class TestRepeatKey(unittest.TestCase):
+    def test_same_file_and_pages_match(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "a.pdf")
+            open(f, "w").close()
+            even = pc.repeat_key(f, page_set="even", copies=1)
+            self.assertEqual(even, pc.repeat_key(f, page_set="even", copies=2))
+            self.assertNotEqual(even, pc.repeat_key(f, page_set="odd"))
+            self.assertEqual(pc.repeat_key(f, pages="1-4, 7"),
+                             pc.repeat_key(f, pages="1-4,7"))
+            os.utime(f, (1, 1))  # a re-exported file is a different print
+            self.assertNotEqual(even, pc.repeat_key(f, page_set="even"))
 
 
 if __name__ == "__main__":

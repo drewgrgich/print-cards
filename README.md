@@ -23,7 +23,8 @@ that impossible to forget.
 
 ## Features
 
-- File picker with preflight: warns if the PDF is not US Letter (792×612 pt)
+- File picker with preflight: refuses to print if any page being printed is not
+  US Letter (792×612 pt)
 - Granular, independent controls — no presets that silently lock options:
   - **Pages:** all / odd (fronts) / even (backs) / custom range (`1-4, 7, 9-12`)
   - **Sides:** one-sided / duplex long edge / duplex short edge
@@ -31,7 +32,10 @@ that impossible to forget.
   - **Output:** quality, colour, copies
 - Always `media=Letter -o print-scaling=none`
 - Jobs queue back to back: send odd pages, then even, without waiting; each
-  job has its own live status line
+  job has its own live status line and a **Cancel** button
+- After one-sided odd pages are sent, switches to even pages and reminds you to
+  reload the printed sheets
+- Asks before sending the same file and pages twice in a row
 - Post-job verification: polls CUPS and shows the retained job attributes
   (`print-scaling`, `page-set`, `InputSlot`, `MediaType`, …)
 - `--dry-run` mode prints the exact `lp` command without sending anything
