@@ -30,6 +30,8 @@ that impossible to forget.
   - **Paper:** tray (Tray1 / Tray2 / Auto), media type (Cardstock / Stationery / Auto)
   - **Output:** quality, colour, copies
 - Always `media=Letter -o print-scaling=none`
+- Jobs queue back to back: send odd pages, then even, without waiting; each
+  job has its own live status line
 - Post-job verification: polls CUPS and shows the retained job attributes
   (`print-scaling`, `page-set`, `InputSlot`, `MediaType`, …)
 - `--dry-run` mode prints the exact `lp` command without sending anything
