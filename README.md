@@ -39,15 +39,31 @@ that impossible to forget.
 - Linux with CUPS (`lp`, `lpstat`)
 - Python 3 with GTK 3 bindings (`python-gobject`) and pycups
 - `pdfinfo` (poppler-utils) for preflight — optional; the tool still prints without it
-- Arch example: `sudo pacman -S python-gobject python-cups poppler`
+- Dependencies:
+  - Arch: `sudo pacman -S python-gobject python-cups poppler`
+  - Debian/Ubuntu: `sudo apt install python3-gi python3-cups poppler-utils`
+- A CUPS queue whose `InputSlot` values include `Tray1`/`Tray2` (the HP
+  M478f-9f naming used here) — other printers may name trays differently;
+  use **Auto** or pass your queue's values via the GUI, and check with
+  `lpoptions -p <queue> -l`.
 
 ## Install
 
 ```bash
 git clone https://github.com/drewgrgich/print-cards.git
-cp print-cards/print-cards ~/.local/bin/
+cd print-cards
+cp print-cards ~/.local/bin/
 chmod +x ~/.local/bin/print-cards
-cp print-cards/print-cards.desktop ~/.local/share/applications/
+cp print-cards.desktop ~/.local/share/applications/
+update-desktop-database ~/.local/share/applications 2>/dev/null || true
+```
+
+Make sure `~/.local/bin` is on your `PATH` (it is on most desktop setups).
+Verify without printing:
+
+```bash
+print-cards --dry-run sheet.pdf --odd --tray1 --cardstock
+# should print: lp -d <queue> -o media=Letter -o print-scaling=none ...
 ```
 
 ## Open With…
