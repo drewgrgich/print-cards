@@ -113,6 +113,29 @@ verification on an HP Color LaserJet Pro M478f-9f: plain proof and
 Okular measured 48 mm. Job attributes confirmed `print-scaling=none` in
 both cases.
 
+## Prior art
+
+The underlying bug and fix are well documented — this repo is a small,
+standalone GUI around them, not a new mechanism:
+
+- **PdfCraft** (`storytold/pdfcraft`, issue #7207) hit the identical 97%
+  shrink; its fix in `craft-libs` now sends `print-scaling=none` for actual
+  size. A full app, not a general print utility.
+- **label-printer-mcp** — the closest analogue: a dedicated 4×6 label
+  printer (CLI/library/MCP) that crops losslessly and passes
+  `print-scaling=none`. Labels only, no GUI.
+- **LeatherCAD ADR 0019** diagnosed the same Okular behaviour (96% from
+  both scale modes) and built printing into the app itself.
+- **cups-web** and **cups-mcp** are generic CUPS front-ends that pass
+  `print-scaling` through; neither is a print-at-true-size tool.
+- Many apps now embed the flag internally (ImageGlass, OpenCADStudio,
+  Darkline, kitab, OfficeIMO) — which is why the problem persists only in
+  viewers that leave it to the queue default.
+
+What was missing, as far as we found: a standalone, GUI, Open-With-able
+printer for arbitrary PDFs with odd/even, tray, and media-type control that
+*always* sends `print-scaling=none` and verifies the job afterwards.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
