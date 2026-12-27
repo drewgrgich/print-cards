@@ -23,7 +23,7 @@ import sys
 import threading
 
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 PAPERS = {"Letter": (612.0, 792.0), "A4": (595.28, 841.89)}  # points
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME")
                          or os.path.expanduser("~/.cache"), "print-cards")
@@ -69,11 +69,14 @@ def find_printers():
     return lpstat("-e").split(), default.group(1) if default else None
 
 
+OPTION_KEYS = {"tray": "InputSlot", "media": "MediaType",
+               "quality": "cupsPrintQuality"}
+
+
 def read_options(ppd):
     """Return {menu: [(keyword, label)]} plus the printer's default paper."""
     options = {}
-    for menu, key in (("tray", "InputSlot"), ("media", "MediaType"),
-                      ("quality", "cupsPrintQuality")):
+    for menu, key in OPTION_KEYS.items():
         found = ppd.findOption(key)
         options[menu] = [(c["choice"], c.get("text") or c["choice"])
                          for c in found.choices] if found else []
@@ -82,8 +85,31 @@ def read_options(ppd):
     return options
 
 
+def parse_listing(text):
+    """Read `lpoptions -l` output, which has keywords but no friendly labels."""
+    found = {}
+    for line in text.splitlines():
+        key, sep, values = line.partition(": ")
+        if sep:
+            found[key.split("/")[0]] = values.split()
+    if not found:
+        return None
+    options = {menu: [(v.lstrip("*"), v.lstrip("*")) for v in found.get(key, [])]
+               for menu, key in OPTION_KEYS.items()}
+    options["paper"] = next((v[1:] for v in found.get("PageSize", [])
+                             if v.startswith("*")), None)
+    return options
+
+
 def printer_options(name):
     """Ask CUPS what a printer offers, or None if it can't say. May be slow."""
+    # CUPS drops an idle network printer's queue, and getPPD then fails.
+    # lpoptions sets the queue up again, so it has to run first.
+    try:
+        listing = subprocess.run(["lpoptions", "-p", name, "-l"], capture_output=True,
+                                 text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        listing = ""
     try:
         import cups
         path = cups.Connection().getPPD(name)
@@ -94,7 +120,7 @@ def printer_options(name):
         finally:
             os.unlink(path)
     except Exception:
-        return None
+        return parse_listing(listing)
 
 
 def write_test_page(path, paper="Letter"):
@@ -434,7 +460,12 @@ def run_gui(initial=None):
         if not mine:  # older settings files kept one printer's choices at the top
             mine = saved if saved.get("printer") == name else {}
         for menu, c in menus.items():
-            choices(c, (found or {}).get(menu, []), mine.get(menu),
+            keep = mine.get(menu)
+            if found:
+                items = found[menu]
+            else:  # unreadable: keep offering the remembered choice
+                items = [(keep, keep)] if keep and keep != "default" else []
+            choices(c, items, keep,
                     "Tray1" if menu == "tray" and not mine else None)
             c.set_sensitive(True)
         if found and "paper" not in saved and found["paper"] in PAPERS:
@@ -442,7 +473,7 @@ def run_gui(initial=None):
         options["loaded"] = name
         if found is None:
             status.set_text(f"⚠ Could not read the trays and media types of {name}. "
-                            "It may be off. Its own defaults will be used.")
+                            "It may be off. Check the choices below before printing.")
         elif status.get_text().startswith("Still reading"):
             status.set_text("")
         return False
@@ -580,7 +611,9 @@ def run_gui(initial=None):
         elif kw.get("page_set") == "even" and one_sided and fronts["file"] == key[:2] + key[-1:]:
             sent += (f"\nLoad blank stock for the fronts first: {fronts['count']} "
                      f"(job {fronts['job']}). Then load the printed sheets for the "
-                     f"backs: {count} (job {job_id}).")
+                     f"backs: {count} (job {job_id}).\n"
+                     "Before you reload them, note which end has the top-left "
+                     "corner or registration mark.")
             fronts["file"] = None
         status.set_text(sent)
         remember(file, p)

@@ -227,6 +227,41 @@ class TestPrinterOptions(unittest.TestCase):
         self.assertIsNone(got["paper"])
 
 
+class TestSleepingQueue(unittest.TestCase):
+    LISTING = ("PageSize/Media Size: A4 *Letter\nInputSlot/Media Source: Tray1 *Auto\n"
+               "MediaType/Media Type: *Stationery Cardstock\n"
+               "cupsPrintQuality/cupsPrintQuality: Draft *Normal High\n")
+
+    def test_queue_is_woken_before_reading(self):
+        calls = []
+        fake = mock.MagicMock()
+        fake.Connection.return_value.getPPD.side_effect = \
+            lambda name: calls.append("getPPD") or "/nonexistent"
+        with mock.patch.dict("sys.modules", cups=fake), \
+                mock.patch.object(pc.os, "unlink"), \
+                mock.patch.object(pc.subprocess, "run", side_effect=lambda cmd, **_:
+                                  calls.append(cmd[0]) or mock.Mock(stdout=self.LISTING)):
+            pc.printer_options("HP")
+        self.assertEqual(calls, ["lpoptions", "getPPD"])
+
+    def options_without_ppd(self, listing):
+        fake = mock.MagicMock()
+        fake.Connection.return_value.getPPD.side_effect = RuntimeError("no such printer")
+        with mock.patch.dict("sys.modules", cups=fake), \
+                mock.patch.object(pc.subprocess, "run",
+                                  return_value=mock.Mock(stdout=listing)):
+            return pc.printer_options("HP")
+
+    def test_listing_is_enough_without_labels(self):
+        got = self.options_without_ppd(self.LISTING)
+        self.assertEqual(got["tray"], [("Tray1", "Tray1"), ("Auto", "Auto")])
+        self.assertEqual(got["quality"][-1], ("High", "High"))
+        self.assertEqual(got["paper"], "Letter")
+
+    def test_nothing_readable(self):
+        self.assertIsNone(self.options_without_ppd(""))
+
+
 class TestTestPage(unittest.TestCase):
     def test_page_is_exact(self):
         for paper in ("Letter", "A4"):
