@@ -26,6 +26,8 @@ that impossible to forget.
 - File picker with preflight: refuses to print if any page being printed is not
   US Letter (792×612 pt)
 - Granular, independent controls — no presets that silently lock options:
+  - **Printer:** any CUPS or driverless network printer; starts on the last one
+    used, or your system default the first time
   - **Pages:** all / odd (fronts) / even (backs) / custom range (`1-4, 7, 9-12`)
   - **Sides:** one-sided / duplex long edge / duplex short edge
   - **Paper:** tray (Tray1 / Tray2 / Auto), media type (Cardstock / Stationery / Auto)
@@ -37,7 +39,7 @@ that impossible to forget.
   fronts are finished and the backs begin
 - After one-sided odd pages are sent, switches to even pages, ready to queue the
   backs straight away
-- Remembers the last-used folder, pages, sides, tray, media type, quality and
+- Remembers the last-used printer, folder, pages, sides, tray, media type, quality and
   colour in `~/.config/print-cards/settings.json`. Copies always start at 1, and
   it never reopens on even pages or a custom range
 - Asks before sending the same file and pages twice in a row
@@ -100,7 +102,7 @@ Configuration is by environment variable:
 
 | Variable | Meaning |
 |---|---|
-| `PRINT_CARDS_PRINTER` | CUPS queue name (falls back to `SILHOUETTE_PRINTER`, then the HP M478f queue used in development) |
+| `PRINT_CARDS_PRINTER` | Printer to start on, overriding the remembered one (`SILHOUETTE_PRINTER` also works) |
 | `PRINT_CARDS_DIR` | Initial folder for the file picker (overrides the remembered folder) |
 
 ## Alternative: fix the queue default instead

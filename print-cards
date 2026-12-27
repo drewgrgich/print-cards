@@ -11,6 +11,7 @@ Usage:
   print-cards FILE.pdf        # GUI pre-loaded with FILE.pdf
   print-cards --dry-run FILE.pdf [--odd|--even] [--tray1] [--cardstock|--plain]
                               [--duplex-long] [--copies=N] [--pages=RANGE]
+                              [--printer=NAME]
                               # print the lp command it would run, send nothing
 """
 import json
@@ -18,8 +19,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
 
-PRINTER = os.environ.get("PRINT_CARDS_PRINTER", os.environ.get("SILHOUETTE_PRINTER", "HP_Color_LaserJet_Pro_M478f_9f_7B9AFA"))
 
 
 def settings_path():
@@ -43,12 +44,33 @@ def save_settings(data):
         json.dump(data, f, indent=2)
 
 
-def build_args(file, page_set=None, input_slot=None, media_type=None,
+def find_printers():
+    """Return (names, default). May take a few seconds.
+
+    Uses lpstat because CUPS' own printer list omits driverless network
+    printers until something prints to them."""
+    def lpstat(flag):
+        try:
+            return subprocess.run(["lpstat", flag], capture_output=True, text=True,
+                                  timeout=15, env={**os.environ, "LC_ALL": "C"}).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    default = re.search(r"^system default destination: (\S+)", lpstat("-d"), re.M)
+    return lpstat("-e").split(), default.group(1) if default else None
+
+
+def preferred_printer(saved):
+    """The printer named by the environment, else the last one used, else None."""
+    return (os.environ.get("PRINT_CARDS_PRINTER")
+            or os.environ.get("SILHOUETTE_PRINTER") or saved.get("printer"))
+
+
+def build_args(file, printer=None, page_set=None, input_slot=None, media_type=None,
                sides="one-sided", pages=None, copies=None,
                quality=None, color_mode=None):
-    args = ["lp", "-d", PRINTER,
-            "-o", "media=Letter", "-o", "print-scaling=none",
-            "-o", f"sides={sides}"]
+    args = ["lp"] + (["-d", printer] if printer else [])
+    args += ["-o", "media=Letter", "-o", "print-scaling=none",
+             "-o", f"sides={sides}"]
     if page_set:    args += ["-o", f"page-set={page_set}"]
     if input_slot:  args += ["-o", f"InputSlot={input_slot}"]
     if media_type:  args += ["-o", f"MediaType={media_type}"]
@@ -123,10 +145,10 @@ def preflight(file, page_set=None, pages=None):
     return True, f"✓ Letter · {len(sizes)} page(s) · 100% (print-scaling=none)"
 
 
-def repeat_key(file, page_set=None, pages=None, **_):
-    """Identify a print by file version and pages, to spot accidental repeats."""
+def repeat_key(file, page_set=None, pages=None, printer=None, **_):
+    """Identify a print by file version, pages and printer, to spot accidental repeats."""
     return (os.path.realpath(file), os.stat(file).st_mtime_ns, page_set,
-            "".join(pages.split()) if pages else None)
+            "".join(pages.split()) if pages else None, printer)
 
 
 def send_job(file, **kw):
@@ -186,10 +208,13 @@ def run_dry_run(argv):
         elif a == "--duplex-long": kw["sides"] = "two-sided-long-edge"
         elif a.startswith("--copies="): kw["copies"] = a.split("=", 1)[1]
         elif a.startswith("--pages="): kw["pages"] = a.split("=", 1)[1]
+        elif a.startswith("--printer="): kw["printer"] = a.split("=", 1)[1]
         elif not a.startswith("--"): file = a
     if not file:
         print("usage: print-cards --dry-run FILE.pdf [--odd|--even] ...", file=sys.stderr)
         return 2
+    if "printer" not in kw:
+        kw["printer"] = preferred_printer(load_settings()) or find_printers()[1]
     print(" ".join(build_args(file, **kw)))
     return 0
 
@@ -235,13 +260,37 @@ def run_gui(initial=None):
         c = Gtk.ComboBoxText.new()
         for v in values:
             c.append_text(v)
-        c.set_active(values.index(saved[key]) if saved.get(key) in values else 0)
+        if values:
+            c.set_active(values.index(saved[key]) if saved.get(key) in values else 0)
         row.pack_start(c, True, True, 0)
         box.pack_start(row, False, False, 0)
         return c
 
     def section(label):
         box.pack_start(Gtk.Label(label=label, xalign=0), False, False, 0)
+
+    section("Printer")
+    first = preferred_printer(saved)
+    printer = combo("Send to:", [first] if first else [], "printer")
+
+    def show_printers(names, default):
+        # Keep the current choice even if it is offline, so a job never
+        # goes to a different printer without the user picking it.
+        current = printer.get_active_text()
+        names = list(dict.fromkeys(([current] if current else []) + names))
+        printer.remove_all()
+        for name in names:
+            printer.append_text(name)
+        if names:
+            printer.set_active(names.index(current or (default if default in names
+                                                       else names[0])))
+        else:
+            status.set_text("⚠ No printers found. Turn one on or add it in CUPS, "
+                            "then reopen print-cards.")
+        return False
+
+    threading.Thread(target=lambda: GLib.idle_add(show_printers, *find_printers()),
+                     daemon=True).start()
 
     section("Pages")
     pages_sel = combo("Print:", ["All pages", "Odd pages (fronts)",
@@ -329,10 +378,13 @@ def run_gui(initial=None):
         file = chooser.get_filename()
         if not file:
             status.set_text("⚠ Choose a PDF first."); return
+        if not printer.get_active_text():
+            status.set_text("⚠ No printer selected yet."); return
         p = pages_sel.get_active_text()
         if p.startswith("Custom") and not range_entry.get_text().strip():
             status.set_text("⚠ Enter a page range, e.g. 1-4, 7, 9-12."); return
-        kw = {"copies": copies.get_value_as_int()}
+        kw = {"copies": copies.get_value_as_int(),
+              "printer": printer.get_active_text()}
         if p.startswith("Odd"): kw["page_set"] = "odd"
         elif p.startswith("Even"): kw["page_set"] = "even"
         elif p.startswith("Custom"): kw["pages"] = range_entry.get_text().strip()
@@ -377,10 +429,10 @@ def run_gui(initial=None):
         sent = f"Sent job {job_id} ({detail})."
         one_sided = "sides" not in kw
         if kw.get("page_set") == "odd" and one_sided and preflight(file, "even")[0]:
-            fronts.update(file=key[:2], job=job_id, count=count)
+            fronts.update(file=key[:2] + key[-1:], job=job_id, count=count)
             pages_sel.set_active(2)
             sent += " Now set to even pages (backs)."
-        elif kw.get("page_set") == "even" and one_sided and fronts["file"] == key[:2]:
+        elif kw.get("page_set") == "even" and one_sided and fronts["file"] == key[:2] + key[-1:]:
             sent += (f"\nLoad blank stock for the fronts first: {fronts['count']} "
                      f"(job {fronts['job']}). Then load the printed sheets for the "
                      f"backs: {count} (job {job_id}).")
@@ -395,7 +447,8 @@ def run_gui(initial=None):
         # fronts job, so reopening on them would print the backs first.
         if p.startswith(("All", "Odd")):
             saved["pages"] = p
-        saved.update(folder=os.path.dirname(os.path.abspath(file)),
+        saved.update(printer=printer.get_active_text(),
+                     folder=os.path.dirname(os.path.abspath(file)),
                      sides=sides_sel.get_active_text(), tray=tray.get_active_text(),
                      media=media.get_active_text(), quality=quality.get_active_text(),
                      color=color.get_active_text())
@@ -410,6 +463,7 @@ def run_gui(initial=None):
 
     chooser.connect("file-set", reset_confirm)
     chooser.connect("file-set", lambda *_: status.set_text(preflight(chooser.get_filename())[1]))
+    printer.connect("changed", reset_confirm)
     pages_sel.connect("changed", reset_confirm)
     range_entry.connect("changed", reset_confirm)
 

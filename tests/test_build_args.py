@@ -164,5 +164,39 @@ class TestSettings(unittest.TestCase):
                 self.assertEqual(pc.load_settings(), {})
 
 
+class TestPrinters(unittest.TestCase):
+    def test_printer_goes_to_lp(self):
+        args = pc.build_args("a.pdf", printer="Office")
+        self.assertEqual(args[:3], ["lp", "-d", "Office"])
+        self.assertNotIn("-d", pc.build_args("a.pdf"))
+
+    def test_find_printers(self):
+        out = {"-e": "Office\nHome_HP\n", "-d": "system default destination: Home_HP\n"}
+        with mock.patch.object(pc.subprocess, "run", side_effect=lambda cmd, **_:
+                               mock.Mock(stdout=out[cmd[1]])):
+            self.assertEqual(pc.find_printers(), (["Office", "Home_HP"], "Home_HP"))
+
+    def test_find_printers_without_any(self):
+        out = {"-e": "", "-d": "no system default destination\n"}
+        with mock.patch.object(pc.subprocess, "run", side_effect=lambda cmd, **_:
+                               mock.Mock(stdout=out[cmd[1]])):
+            self.assertEqual(pc.find_printers(), ([], None))
+        with mock.patch.object(pc.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(pc.find_printers(), ([], None))
+
+    def test_preferred_printer_order(self):
+        with mock.patch.dict(os.environ, clear=True):
+            self.assertIsNone(pc.preferred_printer({}))
+            self.assertEqual(pc.preferred_printer({"printer": "Saved"}), "Saved")
+            os.environ["SILHOUETTE_PRINTER"] = "Old"
+            self.assertEqual(pc.preferred_printer({"printer": "Saved"}), "Old")
+            os.environ["PRINT_CARDS_PRINTER"] = "New"
+            self.assertEqual(pc.preferred_printer({"printer": "Saved"}), "New")
+
+    def test_other_printer_is_not_a_repeat(self):
+        self.assertNotEqual(pc.repeat_key(__file__, printer="A"),
+                            pc.repeat_key(__file__, printer="B"))
+
+
 if __name__ == "__main__":
     unittest.main()
