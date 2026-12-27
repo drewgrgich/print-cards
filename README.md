@@ -33,8 +33,13 @@ that impossible to forget.
 - Always `media=Letter -o print-scaling=none`
 - Jobs queue back to back: send odd pages, then even, without waiting; each
   job has its own live status line and a **Cancel** button
-- After one-sided odd pages are sent, switches to even pages and reminds you to
-  reload the printed sheets
+- Reports how many sheets each job uses, so when hand-feeding you know when the
+  fronts are finished and the backs begin
+- After one-sided odd pages are sent, switches to even pages, ready to queue the
+  backs straight away
+- Remembers the last-used folder, pages, sides, tray, media type, quality and
+  colour in `~/.config/print-cards/settings.json`. Copies always start at 1, and
+  it never reopens on even pages or a custom range
 - Asks before sending the same file and pages twice in a row
 - Post-job verification: polls CUPS and shows the retained job attributes
   (`print-scaling`, `page-set`, `InputSlot`, `MediaType`, …)
@@ -96,7 +101,7 @@ Configuration is by environment variable:
 | Variable | Meaning |
 |---|---|
 | `PRINT_CARDS_PRINTER` | CUPS queue name (falls back to `SILHOUETTE_PRINTER`, then the HP M478f queue used in development) |
-| `PRINT_CARDS_DIR` | Initial folder for the file picker |
+| `PRINT_CARDS_DIR` | Initial folder for the file picker (overrides the remembered folder) |
 
 ## Alternative: fix the queue default instead
 

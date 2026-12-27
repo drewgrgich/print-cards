@@ -133,5 +133,36 @@ class TestRepeatKey(unittest.TestCase):
             self.assertNotEqual(even, pc.repeat_key(f, page_set="even"))
 
 
+class TestSheetCount(unittest.TestCase):
+    def test_one_sided(self):
+        self.assertEqual(pc.sheet_count(12, page_set="odd"), 6)
+        self.assertEqual(pc.sheet_count(5, page_set="odd"), 3)
+        self.assertEqual(pc.sheet_count(5, page_set="even"), 2)
+        self.assertEqual(pc.sheet_count(12, pages="1-4, 7", copies=2), 10)
+
+    def test_duplex_uses_both_sides(self):
+        self.assertEqual(pc.sheet_count(5, sides="two-sided-long-edge", copies=2), 6)
+
+    def test_unknown_length(self):
+        self.assertIsNone(pc.sheet_count(0, page_set="odd"))
+
+    def test_count_shows_in_job_line(self):
+        _, text = pc.job_status(7, FakeConn(**{"job-state": 3}), "fronts, 6 sheets")
+        self.assertEqual(text, "… Job 7 (fronts, 6 sheets): queued")
+
+
+class TestSettings(unittest.TestCase):
+    def test_round_trip_and_bad_file(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": d}):
+            self.assertEqual(pc.load_settings(), {})
+            pc.save_settings({"tray": "Tray2"})
+            self.assertEqual(pc.load_settings(), {"tray": "Tray2"})
+            for junk in ("{broken", "[1]"):
+                with open(pc.settings_path(), "w") as f:
+                    f.write(junk)
+                self.assertEqual(pc.load_settings(), {})
+
+
 if __name__ == "__main__":
     unittest.main()
