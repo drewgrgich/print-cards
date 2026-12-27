@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""print-cards — dedicated PDF printer for Silhouette kits.
+
+Always sends print-scaling=none (the HP M478f-9f driverless queue has no
+scaling default; Okular/Firefox omit the attribute and sheets shrink ~4%).
+Verified 2026-12-26: job 25 (plain) and job 29 (--odd --tray1 --cardstock)
+both measured 50 mm on the 50 mm bar.
+
+Usage:
+  print-cards                 # GUI
+  print-cards FILE.pdf        # GUI pre-loaded with FILE.pdf
+  print-cards --dry-run FILE.pdf [--odd|--even] [--tray1] [--cardstock|--plain]
+                              [--duplex-long] [--copies=N] [--pages=RANGE]
+                              # print the lp command it would run, send nothing
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+
+PRINTER = os.environ.get("PRINT_CARDS_PRINTER", os.environ.get("SILHOUETTE_PRINTER", "HP_Color_LaserJet_Pro_M478f_9f_7B9AFA"))
+ALIGN_DIR = "/home/drew/GrgichVaultRemote/claude-dpl-projects/games/card-games/standalone/the-last-bloom/output/silhouette/alignment"
+
+
+def build_args(file, page_set=None, input_slot=None, media_type=None,
+               sides="one-sided", pages=None, copies=None,
+               quality=None, color_mode=None):
+    args = ["lp", "-d", PRINTER,
+            "-o", "media=Letter", "-o", "print-scaling=none",
+            "-o", f"sides={sides}"]
+    if page_set:    args += ["-o", f"page-set={page_set}"]
+    if input_slot:  args += ["-o", f"InputSlot={input_slot}"]
+    if media_type:  args += ["-o", f"MediaType={media_type}"]
+    if pages:       args += ["-o", f"page-ranges={pages}"]
+    if copies:      args += ["-o", f"copies={copies}"]
+    if quality:     args += ["-o", f"cupsPrintQuality={quality}"]
+    if color_mode:  args += ["-o", f"print-color-mode={color_mode}"]
+    args.append(file)
+    return args
+
+
+def preflight(file):
+    """Return (ok, message) via pdfinfo. Letter = 792 x 612 pts."""
+    try:
+        out = subprocess.run(["pdfinfo", file], capture_output=True,
+                             text=True, timeout=10).stdout
+    except FileNotFoundError:
+        return True, "pdfinfo unavailable — preflight skipped"
+    size = re.search(r"Page size:\s+([\d.]+) x ([\d.]+) pts", out)
+    pages = re.search(r"^Pages:\s+(\d+)", out, re.M)
+    if not size:
+        return True, "could not parse page size — printing anyway"
+    w, h = float(size.group(1)), float(size.group(2))
+    n = pages.group(1) if pages else "?"
+    if sorted((w, h)) != [612.0, 792.0]:
+        return False, f"⚠ Page size {w:g}×{h:g} pt is NOT Letter (792×612). " \
+                      "This tool prints Letter at 100% — check the file first."
+    return True, f"✓ Letter {w:g}×{h:g} pt · {n} page(s) · 100% (print-scaling=none)"
+
+
+def send_job(file, **kw):
+    """Submit via lp, return (job_id:int|None, stdout)."""
+    out = subprocess.run(build_args(file, **kw), capture_output=True,
+                         text=True, timeout=30)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip() or "lp failed")
+    m = re.search(r"-\d+\s*\(\d+ file", out.stdout)
+    if not m:
+        m = re.search(r"(\d+)\s*\(1 file", out.stdout)
+    return (int(m.group(0).lstrip("-").split()[0]) if m else None), out.stdout.strip()
+
+
+def verify_job(job_id, timeout=45):
+    """Poll CUPS for the job; return dict of scaling-relevant attributes."""
+    import cups
+    conn = cups.Connection()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            j = conn.getJobAttributes(job_id)
+        except Exception:
+            return {"job-id": job_id, "job-state": "unknown"}
+        if j.get("job-state") in (9, 8, 5):  # completed / aborted / canceled
+            return {k: j.get(k) for k in
+                    ("job-id", "job-state", "print-scaling", "page-set",
+                     "InputSlot", "MediaType", "media", "sides",
+                     "cupsPrintQuality", "print-color-mode",
+                     "job-impressions-completed")}
+        time.sleep(2)
+    return {"job-id": job_id, "job-state": "still printing…"}
+
+
+def run_dry_run(argv):
+    kw, file = {}, None
+    for a in argv:
+        if a == "--odd": kw["page_set"] = "odd"
+        elif a == "--even": kw["page_set"] = "even"
+        elif a == "--tray1": kw["input_slot"] = "Tray1"
+        elif a == "--cardstock": kw["media_type"] = "Cardstock"
+        elif a == "--plain": kw["media_type"] = "Stationery"
+        elif a == "--duplex-long": kw["sides"] = "two-sided-long-edge"
+        elif a.startswith("--copies="): kw["copies"] = a.split("=", 1)[1]
+        elif a.startswith("--pages="): kw["pages"] = a.split("=", 1)[1]
+        elif not a.startswith("--"): file = a
+    if not file:
+        print("usage: print-cards --dry-run FILE.pdf [--odd|--even] ...", file=sys.stderr)
+        return 2
+    print(" ".join(build_args(file, **kw)))
+    return 0
+
+
+def run_gui(initial=None):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    win = Gtk.Window(title="print-cards — actual size only")
+    win.set_default_size(560, 480)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    box.set_border_width(16)
+    win.add(box)
+
+    box.pack_start(Gtk.Label(label="Silhouette PDF printer · Letter · 100% "
+                                   "(print-scaling=none, always)"), False, False, 0)
+
+    chooser = Gtk.FileChooserButton(title="PDF file")
+    _f = Gtk.FileFilter()
+    _f.set_name("PDF")
+    _f.add_mime_type("application/pdf")
+    chooser.set_filter(_f)
+    if initial:
+        chooser.set_filename(initial)
+    else:
+        _start = os.environ.get("PRINT_CARDS_DIR") or (ALIGN_DIR if os.path.isdir(ALIGN_DIR) else os.getcwd())
+        chooser.set_current_folder(_start)
+    box.pack_start(chooser, False, False, 0)
+
+    status = Gtk.Label(label="", xalign=0)
+    status.set_line_wrap(True)
+    box.pack_start(status, False, False, 0)
+    chooser.connect("file-set", lambda *_: status.set_text(preflight(chooser.get_filename())[1]))
+
+    # Granular, independent axes — no presets. A plain-paper proof is
+    # simply All pages + One-sided + Stationery; fronts are Odd pages.
+    def combo(label, values, default=0):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.pack_start(Gtk.Label(label=label), False, False, 0)
+        c = Gtk.ComboBoxText.new()
+        for v in values:
+            c.append_text(v)
+        c.set_active(default)
+        row.pack_start(c, True, True, 0)
+        box.pack_start(row, False, False, 0)
+        return c
+
+    def section(label):
+        box.pack_start(Gtk.Label(label=label, xalign=0), False, False, 0)
+
+    section("Pages")
+    pages_sel = combo("Print:", ["All pages", "Odd pages (fronts)",
+                                 "Even pages (backs)", "Custom range…"])
+    range_entry = Gtk.Entry()
+    range_entry.set_placeholder_text("e.g. 1-4, 7, 9-12")
+    range_entry.set_sensitive(False)
+    pages_sel.connect("changed", lambda *_: range_entry.set_sensitive(
+        pages_sel.get_active_text().startswith("Custom")))
+    box.pack_start(range_entry, False, False, 0)
+
+    section("Sides")
+    sides_sel = combo("Sides:", ["One-sided", "Duplex — long edge",
+                                 "Duplex — short edge"])
+
+    section("Paper")
+    tray = combo("Tray:", ["Tray1", "Tray2", "Auto"], default=0)
+    media = combo("Media type:", ["Cardstock", "Stationery", "Auto"], default=0)
+
+    section("Output")
+    quality = combo("Quality:", ["Printer default", "High", "Normal", "Draft"], default=0)
+    color = combo("Colour:", ["Color", "Monochrome"], default=0)
+
+    copies = Gtk.SpinButton.new_with_range(1, 99, 1)
+    copies.set_value(1)
+    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    row.pack_start(Gtk.Label(label="Copies:"), False, False, 0)
+    row.pack_start(copies, False, False, 0)
+    box.pack_start(row, False, False, 0)
+
+    def on_print(_):
+        file = chooser.get_filename()
+        if not file:
+            status.set_text("⚠ Choose a PDF first."); return
+        ok, msg = preflight(file)
+        if not ok:
+            status.set_text(msg); return
+        p = pages_sel.get_active_text()
+        if p.startswith("Custom") and not range_entry.get_text().strip():
+            status.set_text("⚠ Enter a page range, e.g. 1-4, 7, 9-12."); return
+        kw = {"copies": copies.get_value_as_int()}
+        if p.startswith("Odd"): kw["page_set"] = "odd"
+        elif p.startswith("Even"): kw["page_set"] = "even"
+        elif p.startswith("Custom"): kw["pages"] = range_entry.get_text().strip()
+        s = sides_sel.get_active_text()
+        if s.startswith("Duplex"):
+            kw["sides"] = ("two-sided-long-edge" if "long" in s
+                           else "two-sided-short-edge")
+        if tray.get_active_text() != "Auto":
+            kw["input_slot"] = tray.get_active_text()
+        if media.get_active_text() != "Auto":
+            kw["media_type"] = media.get_active_text()
+        q = quality.get_active_text()
+        if q != "Printer default":
+            kw["quality"] = {"High": 5, "Normal": 4, "Draft": 3}[q]
+        kw["color_mode"] = color.get_active_text().lower()
+        try:
+            job_id, _ = send_job(file, **kw)
+        except Exception as e:
+            status.set_text(f"✗ {e}"); return
+        status.set_text(f"Sent job {job_id} — waiting for completion…")
+        while True:
+            Gtk.main_iteration_do(True)
+            v = verify_job(job_id, timeout=3)
+            if v.get("job-state") not in (None, "still printing…", 3):
+                break
+            time.sleep(1)
+        status.set_text(f"✓ Job {job_id} done: print-scaling={v.get('print-scaling')} "
+                        f"page-set={v.get('page-set')} InputSlot={v.get('InputSlot')} "
+                        f"MediaType={v.get('MediaType')} sides={v.get('sides')} "
+                        f"quality={v.get('cupsPrintQuality')} colour={v.get('print-color-mode')} — "
+                        "measure the 50 mm bar.")
+
+    btn = Gtk.Button(label="Print at 100%")
+    btn.connect("clicked", on_print)
+    box.pack_start(btn, False, False, 0)
+
+    if initial:
+        status.set_text(preflight(initial)[1])
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    if "--dry-run" in argv:
+        sys.exit(run_dry_run([a for a in argv if a != "--dry-run"]))
+    run_gui(argv[0] if argv else None)

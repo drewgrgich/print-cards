@@ -1,0 +1,90 @@
+# print-cards
+
+A small GTK PDF printer for dimensionally exact work — card sheets, templates,
+calibration gauges, anything where 100% must mean 100%.
+
+It exists because on a driverless (IPP Everywhere) CUPS queue, "original size"
+in a normal viewer does **not** print at original size. This tool always sends
+`-o print-scaling=none` to `lp`, and reports the job's attributes back from
+CUPS after printing, so a bad job is caught in seconds — not by ruler.
+
+## The problem
+
+On IPP Everywhere queues (e.g. HP Color LaserJet Pro M478f-9f via
+`ipps://…:631/ipp/print`), the generated PPD exposes no scaling option and the
+printer reports `print-scaling-supported: auto, auto-fit, fill, fit, none`
+with **no default**. Viewers such as Okular map "original size" to *no scaling
+attribute at all*, so the CUPS/libcupsfilters default (`auto` → fit into the
+printable area) shrinks every full-bleed sheet by ~4% — a 50 mm gauge prints
+as 48 mm. The PDF is correct; the job is underspecified.
+
+The fix is one attribute: `lp -o print-scaling=none`. `print-cards` makes
+that impossible to forget.
+
+## Features
+
+- File picker with preflight: warns if the PDF is not US Letter (792×612 pt)
+- Granular, independent controls — no presets that silently lock options:
+  - **Pages:** all / odd (fronts) / even (backs) / custom range (`1-4, 7, 9-12`)
+  - **Sides:** one-sided / duplex long edge / duplex short edge
+  - **Paper:** tray (Tray1 / Tray2 / Auto), media type (Cardstock / Stationery / Auto)
+  - **Output:** quality, colour, copies
+- Always `media=Letter -o print-scaling=none`
+- Post-job verification: polls CUPS and shows the retained job attributes
+  (`print-scaling`, `page-set`, `InputSlot`, `MediaType`, …)
+- `--dry-run` mode prints the exact `lp` command without sending anything
+
+## Requirements
+
+- Linux with CUPS (`lp`, `lpstat`)
+- Python 3 with GTK 3 bindings (`python-gobject`) and pycups
+- `pdfinfo` (poppler-utils) for preflight — optional; the tool still prints without it
+- Arch example: `sudo pacman -S python-gobject python-cups poppler`
+
+## Install
+
+```bash
+git clone https://github.com/drewgrgich/print-cards.git
+cp print-cards/print-cards ~/.local/bin/
+chmod +x ~/.local/bin/print-cards
+```
+
+## Use
+
+```bash
+print-cards                 # GUI
+print-cards sheet.pdf       # GUI, pre-loaded
+print-cards --dry-run sheet.pdf --odd --tray1 --cardstock
+```
+
+Configuration is by environment variable:
+
+| Variable | Meaning |
+|---|---|
+| `PRINT_CARDS_PRINTER` | CUPS queue name (falls back to `SILHOUETTE_PRINTER`, then the HP M478f queue used in development) |
+| `PRINT_CARDS_DIR` | Initial folder for the file picker |
+
+## Alternative: fix the queue default instead
+
+If you only need viewers to behave, set the queue default once (needs sudo):
+
+```bash
+sudo lpadmin -p <queue> -o print-scaling-default=none
+```
+
+That keeps PDF pass-through and makes Okular/Firefox print true too. The
+`print-cards` tool remains useful for odd/even, tray, and media-type control
+in one place. (Note: `lpadmin` defaults are per-queue; `lpoptions -d <queue>
+-o print-scaling=none` is the per-user equivalent.)
+
+## Verification
+
+Print a sheet with a known gauge (a 50 mm bar) and measure it. Development
+verification on an HP Color LaserJet Pro M478f-9f: plain proof and
+`--odd --tray1 --cardstock` both measured **50 mm**; the same file from
+Okular measured 48 mm. Job attributes confirmed `print-scaling=none` in
+both cases.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
