@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Print Cards
+GenericName=PDF Printer
+Comment=Print PDFs at true 100% (print-scaling=none) with odd/even, tray and media control
+Exec=print-cards %f
+Icon=printer
+Terminal=false
+Categories=Utility;Printing;
+MimeType=application/pdf;application/x-pdf;
+StartupNotify=true

@@ -47,6 +47,18 @@ that impossible to forget.
 git clone https://github.com/drewgrgich/print-cards.git
 cp print-cards/print-cards ~/.local/bin/
 chmod +x ~/.local/bin/print-cards
+cp print-cards/print-cards.desktop ~/.local/share/applications/
+```
+
+## Open With…
+
+The included `print-cards.desktop` registers the app for `application/pdf`
+(and `application/x-pdf`), so it appears in the file manager's **Open With…**
+menu. The default PDF viewer is left unchanged — `print-cards` is an
+additional choice, not a replacement viewer. Verify with:
+
+```bash
+gio mime application/pdf   # print-cards.desktop should be listed
 ```
 
 ## Use
