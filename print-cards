@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""print-cards — dedicated PDF printer for Silhouette kits.
+"""print-cards — print PDFs from Linux at exactly 100% size.
 
-Always sends print-scaling=none (the HP M478f-9f driverless queue has no
-scaling default; Okular/Firefox omit the attribute and sheets shrink ~4%).
-Verified 2026-12-26: job 25 (plain) and job 29 (--odd --tray1 --cardstock)
-both measured 50 mm on the 50 mm bar.
+Always sends print-scaling=none. On driverless CUPS queues most viewers leave
+that attribute out, and pages come out about 4% too small.
 
 Usage:
   print-cards                 # GUI
   print-cards FILE.pdf        # GUI pre-loaded with FILE.pdf
+  print-cards --test-page OUT.pdf [--paper=A4]
+                              # write a page with 50 mm bars to measure
   print-cards --dry-run FILE.pdf [--odd|--even] [--tray1] [--cardstock|--plain]
                               [--duplex-long] [--copies=N] [--pages=RANGE]
-                              [--printer=NAME]
+                              [--printer=NAME] [--paper=Letter|A4]
                               # print the lp command it would run, send nothing
+  print-cards --version
 """
 import json
 import os
@@ -21,6 +22,11 @@ import subprocess
 import sys
 import threading
 
+
+VERSION = "1.0.0"
+PAPERS = {"Letter": (612.0, 792.0), "A4": (595.28, 841.89)}  # points
+CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME")
+                         or os.path.expanduser("~/.cache"), "print-cards")
 
 
 def settings_path():
@@ -35,7 +41,11 @@ def load_settings():
             data = json.load(f)
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    if not isinstance(data.get("printers", {}), dict):
+        del data["printers"]
+    return data
 
 
 def save_settings(data):
@@ -59,6 +69,81 @@ def find_printers():
     return lpstat("-e").split(), default.group(1) if default else None
 
 
+def read_options(ppd):
+    """Return {menu: [(keyword, label)]} plus the printer's default paper."""
+    options = {}
+    for menu, key in (("tray", "InputSlot"), ("media", "MediaType"),
+                      ("quality", "cupsPrintQuality")):
+        found = ppd.findOption(key)
+        options[menu] = [(c["choice"], c.get("text") or c["choice"])
+                         for c in found.choices] if found else []
+    size = ppd.findOption("PageSize")
+    options["paper"] = size.defchoice if size else None
+    return options
+
+
+def printer_options(name):
+    """Ask CUPS what a printer offers, or None if it can't say. May be slow."""
+    try:
+        import cups
+        path = cups.Connection().getPPD(name)
+        try:
+            ppd = cups.PPD(path)
+            ppd.localize()  # readable labels, in the user's language
+            return read_options(ppd)
+        finally:
+            os.unlink(path)
+    except Exception:
+        return None
+
+
+def write_test_page(path, paper="Letter"):
+    """Write a one-page PDF with 50 mm bars, using no PDF library."""
+    w, h = PAPERS[paper]
+    bar = 50 * 72 / 25.4
+    x, y = 72, h - 330
+    ops = ["0.5 w"]
+
+    def line(x1, y1, x2, y2):
+        ops.append(f"{x1:.3f} {y1:.3f} m {x2:.3f} {y2:.3f} l S")
+
+    def text(tx, ty, size, words):
+        ops.append(f"BT /F1 {size} Tf {tx:.3f} {ty:.3f} Td ({words}) Tj ET")
+
+    text(72, h - 90, 18, f"Print size test - {paper}")
+    text(72, h - 115, 11, "Measure between the end ticks of each bar with a ruler.")
+    text(72, h - 131, 11, "50 mm: printed at exact size.  About 48 mm: the page was shrunk to fit.")
+    line(x, y, x + bar, y)
+    up = y + 36  # keep the bars apart so each has clear ends
+    line(x, up, x, up + bar)
+    for mm in range(0, 51, 10):
+        t, long = mm * 72 / 25.4, 12 if mm in (0, 50) else 6
+        line(x + t, y, x + t, y - long)
+        line(x, up + t, x - long, up + t)
+    text(x + bar / 2 - 15, y - 26, 11, "50 mm")
+    text(x + 8, up + bar / 2, 11, "50 mm")
+    ops.append(f"% bar length {bar:.3f} pt")
+    stream = "\n".join(ops).encode("ascii")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:g} {h:g}] /Contents 4 0 R "
+         "/Resources << /Font << /F1 5 0 R >> >> >>").encode("ascii"),
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += (b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+            % (len(objects) + 1, xref))
+    with open(path, "wb") as f:
+        f.write(out)
+
+
 def preferred_printer(saved):
     """The printer named by the environment, else the last one used, else None."""
     return (os.environ.get("PRINT_CARDS_PRINTER")
@@ -67,9 +152,9 @@ def preferred_printer(saved):
 
 def build_args(file, printer=None, page_set=None, input_slot=None, media_type=None,
                sides="one-sided", pages=None, copies=None,
-               quality=None, color_mode=None):
+               quality=None, color_mode=None, paper="Letter"):
     args = ["lp"] + (["-d", printer] if printer else [])
-    args += ["-o", "media=Letter", "-o", "print-scaling=none",
+    args += ["-o", f"media={paper}", "-o", "print-scaling=none",
              "-o", f"sides={sides}"]
     if page_set:    args += ["-o", f"page-set={page_set}"]
     if input_slot:  args += ["-o", f"InputSlot={input_slot}"]
@@ -126,8 +211,16 @@ def page_sizes(file):
     return sizes, "" if sizes else "could not parse page size — printing anyway"
 
 
-def preflight(file, page_set=None, pages=None):
-    """Check every page that will print is Letter (792 x 612 pts).
+def paper_name(w, h):
+    """The paper a page size matches within a point, either way up, or None."""
+    for name, size in PAPERS.items():
+        if all(abs(a - b) <= 1 for a, b in zip(sorted((w, h)), size)):
+            return name
+    return None
+
+
+def preflight(file, page_set=None, pages=None, paper="Letter"):
+    """Check every page that will print matches the paper size.
 
     Return (ok, message)."""
     sizes, problem = page_sizes(file)
@@ -136,13 +229,14 @@ def preflight(file, page_set=None, pages=None):
     chosen = selected_pages(len(sizes), page_set, pages)
     if not chosen:
         return False, f"⚠ No pages to print: this file has {len(sizes)} page(s)."
-    bad = [n for n in sorted(chosen) if sorted(sizes[n]) != [612.0, 792.0]]
+    bad = [n for n in sorted(chosen) if paper_name(*sizes[n]) != paper]
     if bad:
         w, h = sizes[bad[0]]
         more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
-        return False, f"⚠ Page {bad[0]}{more} is {w:g}×{h:g} pt, NOT Letter (792×612). " \
-                      "This tool prints Letter at 100% — check the file first."
-    return True, f"✓ Letter · {len(sizes)} page(s) · 100% (print-scaling=none)"
+        kind = f" ({paper_name(w, h)})" if paper_name(w, h) else ""
+        return False, f"⚠ Page {bad[0]}{more} is {w:g}×{h:g} pt{kind}, but the paper " \
+                      f"size is set to {paper}. Pages print at 100%, so they must match."
+    return True, f"✓ {paper} · {len(sizes)} page(s) · prints at 100%"
 
 
 def repeat_key(file, page_set=None, pages=None, printer=None, **_):
@@ -189,7 +283,7 @@ def job_status(job_id, conn=None, detail=""):
     if state != 9:
         return True, f"? {name}: unknown state {state}"
     attrs = " ".join(f"{k}={j[k]}" for k in REPORTED if j.get(k) is not None)
-    return True, f"✓ {name} done: {attrs} — measure the 50 mm bar."
+    return True, f"✓ {name} done: {attrs}"
 
 
 def cancel_job(job_id):
@@ -208,6 +302,7 @@ def run_dry_run(argv):
         elif a == "--duplex-long": kw["sides"] = "two-sided-long-edge"
         elif a.startswith("--copies="): kw["copies"] = a.split("=", 1)[1]
         elif a.startswith("--pages="): kw["pages"] = a.split("=", 1)[1]
+        elif a.startswith("--paper="): kw["paper"] = a.split("=", 1)[1]
         elif a.startswith("--printer="): kw["printer"] = a.split("=", 1)[1]
         elif not a.startswith("--"): file = a
     if not file:
@@ -226,14 +321,17 @@ def run_gui(initial=None):
 
     saved = load_settings()
 
-    win = Gtk.Window(title="print-cards — actual size only")
-    win.set_default_size(560, 480)
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    win = Gtk.Window(title="print-cards")
+    win.set_default_size(560, 700)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
     box.set_border_width(16)
-    win.add(box)
+    scroll = Gtk.ScrolledWindow()  # keeps the job list reachable in a small window
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scroll.add(box)
+    win.add(scroll)
 
-    box.pack_start(Gtk.Label(label="Silhouette PDF printer · Letter · 100% "
-                                   "(print-scaling=none, always)"), False, False, 0)
+    box.pack_start(Gtk.Label(label="Prints PDFs at exactly 100% size — never "
+                                   "shrunk to fit"), False, False, 0)
 
     chooser = Gtk.FileChooserButton(title="PDF file")
     _f = Gtk.FileFilter()
@@ -254,9 +352,17 @@ def run_gui(initial=None):
 
     # Granular, independent axes — no presets. A plain-paper proof is
     # simply All pages + One-sided + Stationery; fronts are Odd pages.
-    def combo(label, values, key):
+    label_widths = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+
+    def labelled_row(label):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.pack_start(Gtk.Label(label=label), False, False, 0)
+        name = Gtk.Label(label=label, xalign=0)
+        label_widths.add_widget(name)
+        row.pack_start(name, False, False, 0)
+        return row
+
+    def combo(label, values, key):
+        row = labelled_row(label)
         c = Gtk.ComboBoxText.new()
         for v in values:
             c.append_text(v)
@@ -266,12 +372,17 @@ def run_gui(initial=None):
         box.pack_start(row, False, False, 0)
         return c
 
-    def section(label):
-        box.pack_start(Gtk.Label(label=label, xalign=0), False, False, 0)
+    def choices(c, items, *wanted):
+        """Refill a menu with (id, label) items; select the first wanted id found."""
+        c.remove_all()
+        items = [("default", "Printer default")] + items
+        for id_, text in items:
+            c.append(id_, text)
+        ids = [id_ for id_, _ in items]
+        c.set_active(ids.index(next((w for w in wanted if w in ids), "default")))
 
-    section("Printer")
     first = preferred_printer(saved)
-    printer = combo("Send to:", [first] if first else [], "printer")
+    printer = combo("Printer:", [first] if first else [], "printer")
 
     def show_printers(names, default):
         # Keep the current choice even if it is offline, so a job never
@@ -292,32 +403,66 @@ def run_gui(initial=None):
     threading.Thread(target=lambda: GLib.idle_add(show_printers, *find_printers()),
                      daemon=True).start()
 
-    section("Pages")
-    pages_sel = combo("Print:", ["All pages", "Odd pages (fronts)",
+    pages_sel = combo("Pages:", ["All pages", "Odd pages (fronts)",
                                  "Even pages (backs)", "Custom range…"], "pages")
     range_entry = Gtk.Entry()
     range_entry.set_placeholder_text("e.g. 1-4, 7, 9-12")
-    range_entry.set_sensitive(False)
-    pages_sel.connect("changed", lambda *_: range_entry.set_sensitive(
+    range_entry.set_no_show_all(True)  # shown only for a custom range
+    pages_sel.connect("changed", lambda *_: range_entry.set_visible(
         pages_sel.get_active_text().startswith("Custom")))
     box.pack_start(range_entry, False, False, 0)
 
-    section("Sides")
     sides_sel = combo("Sides:", ["One-sided", "Duplex — long edge",
                                  "Duplex — short edge"], "sides")
 
-    section("Paper")
-    tray = combo("Tray:", ["Tray1", "Tray2", "Auto"], "tray")
-    media = combo("Media type:", ["Cardstock", "Stationery", "Auto"], "media")
+    paper = combo("Paper size:", list(PAPERS), "paper")
+    tray = combo("Tray:", [], None)
+    media = combo("Media type:", [], None)
 
-    section("Output")
-    quality = combo("Quality:", ["Printer default", "High", "Normal", "Draft"], "quality")
-    color = combo("Colour:", ["Color", "Monochrome"], "color")
+    quality = combo("Quality:", [], None)
+    color = combo("Color:", ["Color", "Monochrome"], "color")
+
+    # Trays, media and quality differ per printer, so they are read from the
+    # selected one and remembered for each.
+    options = {"wanted": None, "loaded": None}
+    menus = {"tray": tray, "media": media, "quality": quality}
+
+    def show_options(name, found):
+        if name != options["wanted"]:
+            return False  # another printer was picked meanwhile
+        mine = saved.get("printers", {}).get(name)
+        if not mine:  # older settings files kept one printer's choices at the top
+            mine = saved if saved.get("printer") == name else {}
+        for menu, c in menus.items():
+            choices(c, (found or {}).get(menu, []), mine.get(menu),
+                    "Tray1" if menu == "tray" and not mine else None)
+            c.set_sensitive(True)
+        if found and "paper" not in saved and found["paper"] in PAPERS:
+            paper.set_active(list(PAPERS).index(found["paper"]))
+        options["loaded"] = name
+        if found is None:
+            status.set_text(f"⚠ Could not read the trays and media types of {name}. "
+                            "It may be off. Its own defaults will be used.")
+        elif status.get_text().startswith("Still reading"):
+            status.set_text("")
+        return False
+
+    def load_options(*_):
+        name = printer.get_active_text()
+        if not name or name == options["wanted"]:
+            return
+        options.update(wanted=name, loaded=None)
+        for c in menus.values():
+            c.set_sensitive(False)
+        threading.Thread(target=lambda: GLib.idle_add(
+            show_options, name, printer_options(name)), daemon=True).start()
+
+    printer.connect("changed", load_options)
+    load_options()
 
     copies = Gtk.SpinButton.new_with_range(1, 99, 1)
     copies.set_value(1)
-    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-    row.pack_start(Gtk.Label(label="Copies:"), False, False, 0)
+    row = labelled_row("Copies:")
     row.pack_start(copies, False, False, 0)
     box.pack_start(row, False, False, 0)
 
@@ -380,16 +525,19 @@ def run_gui(initial=None):
             status.set_text("⚠ Choose a PDF first."); return
         if not printer.get_active_text():
             status.set_text("⚠ No printer selected yet."); return
+        if options["loaded"] != printer.get_active_text():
+            status.set_text("Still reading the printer's options. Try again in a moment."); return
         p = pages_sel.get_active_text()
         if p.startswith("Custom") and not range_entry.get_text().strip():
             status.set_text("⚠ Enter a page range, e.g. 1-4, 7, 9-12."); return
         kw = {"copies": copies.get_value_as_int(),
-              "printer": printer.get_active_text()}
+              "printer": printer.get_active_text(),
+              "paper": paper.get_active_text()}
         if p.startswith("Odd"): kw["page_set"] = "odd"
         elif p.startswith("Even"): kw["page_set"] = "even"
         elif p.startswith("Custom"): kw["pages"] = range_entry.get_text().strip()
         try:
-            ok, msg = preflight(file, kw.get("page_set"), kw.get("pages"))
+            ok, msg = preflight(file, kw.get("page_set"), kw.get("pages"), kw["paper"])
             key = repeat_key(file, **kw)
         except OSError as e:
             status.set_text(f"✗ {e}"); return
@@ -405,13 +553,10 @@ def run_gui(initial=None):
         if s.startswith("Duplex"):
             kw["sides"] = ("two-sided-long-edge" if "long" in s
                            else "two-sided-short-edge")
-        if tray.get_active_text() != "Auto":
-            kw["input_slot"] = tray.get_active_text()
-        if media.get_active_text() != "Auto":
-            kw["media_type"] = media.get_active_text()
-        q = quality.get_active_text()
-        if q != "Printer default":
-            kw["quality"] = {"High": 5, "Normal": 4, "Draft": 3}[q]
+        for menu, option in (("tray", "input_slot"), ("media", "media_type"),
+                             ("quality", "quality")):
+            if menus[menu].get_active_id() != "default":
+                kw[option] = menus[menu].get_active_id()
         kw["color_mode"] = color.get_active_text().lower()
         try:
             job_id, _ = send_job(file, **kw)
@@ -428,7 +573,7 @@ def run_gui(initial=None):
         detail = f"{p}, {count}"
         sent = f"Sent job {job_id} ({detail})."
         one_sided = "sides" not in kw
-        if kw.get("page_set") == "odd" and one_sided and preflight(file, "even")[0]:
+        if kw.get("page_set") == "odd" and one_sided and preflight(file, "even", paper=kw["paper"])[0]:
             fronts.update(file=key[:2] + key[-1:], job=job_id, count=count)
             pages_sel.set_active(2)
             sent += " Now set to even pages (backs)."
@@ -445,13 +590,15 @@ def run_gui(initial=None):
     def remember(file, p):
         # Copies and custom ranges belong to one job. Even pages follow a
         # fronts job, so reopening on them would print the backs first.
-        if p.startswith(("All", "Odd")):
-            saved["pages"] = p
-        saved.update(printer=printer.get_active_text(),
-                     folder=os.path.dirname(os.path.abspath(file)),
-                     sides=sides_sel.get_active_text(), tray=tray.get_active_text(),
-                     media=media.get_active_text(), quality=quality.get_active_text(),
-                     color=color.get_active_text())
+        folder = os.path.dirname(os.path.abspath(file))
+        if folder != CACHE_DIR:  # the test page is a one-off
+            saved["folder"] = folder
+            if p.startswith(("All", "Odd")):
+                saved["pages"] = p
+        saved.update(printer=printer.get_active_text(), paper=paper.get_active_text(),
+                     sides=sides_sel.get_active_text(), color=color.get_active_text())
+        saved.setdefault("printers", {})[printer.get_active_text()] = {
+            menu: c.get_active_id() for menu, c in menus.items()}
         try:
             save_settings(saved)
         except OSError as e:
@@ -459,19 +606,44 @@ def run_gui(initial=None):
 
     btn = Gtk.Button(label="Print at 100%")
     btn.connect("clicked", on_print)
-    box.pack_start(btn, False, False, 0)
+    buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    buttons.pack_start(btn, True, True, 0)
+    box.pack_start(buttons, False, False, 0)
 
     chooser.connect("file-set", reset_confirm)
-    chooser.connect("file-set", lambda *_: status.set_text(preflight(chooser.get_filename())[1]))
+
+    def check_file(*_):
+        if chooser.get_filename():
+            status.set_text(preflight(chooser.get_filename(),
+                                      paper=paper.get_active_text())[1])
+
+    chooser.connect("file-set", check_file)
+    paper.connect("changed", check_file)
     printer.connect("changed", reset_confirm)
     pages_sel.connect("changed", reset_confirm)
     range_entry.connect("changed", reset_confirm)
+
+    def on_test_page(_):
+        path = os.path.join(CACHE_DIR, f"test-page-{paper.get_active_text()}.pdf")
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            write_test_page(path, paper.get_active_text())
+        except OSError as e:
+            status.set_text(f"✗ {e}"); return
+        chooser.set_filename(path)
+        pages_sel.set_active(0)
+        status.set_text("Test page loaded. Print it, then measure the bars: "
+                        "50 mm means exact size.")
+
+    test_btn = Gtk.Button(label="Load size test page")
+    test_btn.connect("clicked", on_test_page)
+    buttons.pack_start(test_btn, False, False, 0)
 
     jobs_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     box.pack_start(jobs_box, False, False, 0)
 
     if initial:
-        status.set_text(preflight(initial)[1])
+        status.set_text(preflight(initial, paper=paper.get_active_text())[1])
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     Gtk.main()
@@ -479,6 +651,16 @@ def run_gui(initial=None):
 
 if __name__ == "__main__":
     argv = sys.argv[1:]
+    if "--version" in argv:
+        print(f"print-cards {VERSION}")
+        sys.exit(0)
     if "--dry-run" in argv:
         sys.exit(run_dry_run([a for a in argv if a != "--dry-run"]))
+    if "--test-page" in argv:
+        names = [a for a in argv if not a.startswith("--")]
+        size = next((a.split("=", 1)[1] for a in argv if a.startswith("--paper=")), "Letter")
+        if len(names) != 1 or size not in PAPERS:
+            sys.exit("usage: print-cards --test-page OUT.pdf [--paper=Letter|A4]")
+        write_test_page(names[0], size)
+        sys.exit(0)
     run_gui(argv[0] if argv else None)

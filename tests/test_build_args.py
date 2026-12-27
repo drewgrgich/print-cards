@@ -1,6 +1,7 @@
 import importlib.machinery
 import importlib.util
 import os
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -26,13 +27,13 @@ class TestBuildArgs(unittest.TestCase):
 
     def test_duplex_and_custom_range(self):
         args = pc.build_args("sheet.pdf", sides="two-sided-long-edge",
-                             pages="1-4, 7", copies=2, quality=5,
+                             pages="1-4, 7", copies=2, quality="High",
                              color_mode="monochrome")
         self.assertIn("sides=two-sided-long-edge", args)
         # lp splits -o values on spaces, which would silently drop ", 7"
         self.assertIn("page-ranges=1-4,7", args)
         self.assertIn("copies=2", args)
-        self.assertIn("cupsPrintQuality=5", args)
+        self.assertIn("cupsPrintQuality=High", args)
         self.assertIn("print-color-mode=monochrome", args)
 
     def test_file_is_last(self):
@@ -112,6 +113,13 @@ class TestPreflight(unittest.TestCase):
         self.assertTrue(self.check(page_set="even")[0])
         self.assertTrue(self.check(pages="1-2")[0])
         self.assertFalse(self.check(page_set="odd")[0])
+
+    def test_a4(self):
+        self.assertTrue(self.check(pages="3", paper="A4")[0])
+        ok, msg = self.check(pages="3")
+        self.assertFalse(ok)
+        self.assertIn("A4", msg)
+        self.assertIn("Letter", msg)
 
     def test_empty_selection_is_refused(self):
         ok, msg = self.check(pages="8-9")
@@ -196,6 +204,40 @@ class TestPrinters(unittest.TestCase):
     def test_other_printer_is_not_a_repeat(self):
         self.assertNotEqual(pc.repeat_key(__file__, printer="A"),
                             pc.repeat_key(__file__, printer="B"))
+
+
+class TestPaper(unittest.TestCase):
+    def test_paper_goes_to_lp(self):
+        self.assertIn("media=A4", pc.build_args("a.pdf", paper="A4"))
+
+    def test_names(self):
+        self.assertEqual(pc.paper_name(612, 792), "Letter")
+        self.assertEqual(pc.paper_name(842, 595), "A4")  # rounded, landscape
+        self.assertIsNone(pc.paper_name(500, 500))
+
+
+class TestPrinterOptions(unittest.TestCase):
+    def test_reads_choices_with_labels(self):
+        option = mock.Mock(defchoice="Tray2", choices=[
+            {"choice": "Tray1", "text": "Tray 1"}, {"choice": "Tray2", "text": ""}])
+        ppd = mock.Mock(findOption=lambda key: option if key == "InputSlot" else None)
+        got = pc.read_options(ppd)
+        self.assertEqual(got["tray"], [("Tray1", "Tray 1"), ("Tray2", "Tray2")])
+        self.assertEqual(got["media"], [])
+        self.assertIsNone(got["paper"])
+
+
+class TestTestPage(unittest.TestCase):
+    def test_page_is_exact(self):
+        for paper in ("Letter", "A4"):
+            with tempfile.TemporaryDirectory() as d:
+                f = os.path.join(d, "t.pdf")
+                pc.write_test_page(f, paper)
+                with open(f, "rb") as fh:
+                    data = fh.read()
+                self.assertIn(b"141.732", data)  # 50 mm in points
+                if shutil.which("pdfinfo"):
+                    self.assertTrue(pc.preflight(f, paper=paper)[0])
 
 
 if __name__ == "__main__":

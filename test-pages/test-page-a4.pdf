@@ -1,0 +1,52 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 901 >>
+stream
+0.5 w
+BT /F1 18 Tf 72.000 751.890 Td (Print size test - A4) Tj ET
+BT /F1 11 Tf 72.000 726.890 Td (Measure between the end ticks of each bar with a ruler.) Tj ET
+BT /F1 11 Tf 72.000 710.890 Td (50 mm: printed at exact size.  About 48 mm: the page was shrunk to fit.) Tj ET
+72.000 511.890 m 213.732 511.890 l S
+72.000 547.890 m 72.000 689.622 l S
+72.000 511.890 m 72.000 499.890 l S
+72.000 547.890 m 60.000 547.890 l S
+100.346 511.890 m 100.346 505.890 l S
+72.000 576.236 m 66.000 576.236 l S
+128.693 511.890 m 128.693 505.890 l S
+72.000 604.583 m 66.000 604.583 l S
+157.039 511.890 m 157.039 505.890 l S
+72.000 632.929 m 66.000 632.929 l S
+185.386 511.890 m 185.386 505.890 l S
+72.000 661.276 m 66.000 661.276 l S
+213.732 511.890 m 213.732 499.890 l S
+72.000 689.622 m 60.000 689.622 l S
+BT /F1 11 Tf 127.866 485.890 Td (50 mm) Tj ET
+BT /F1 11 Tf 80.000 618.756 Td (50 mm) Tj ET
+% bar length 141.732 pt
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000247 00000 n 
+0000001199 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1269
+%%EOF
